@@ -55,6 +55,17 @@ export interface SentItem {
   feedback: -1 | 0 | 1;
 }
 
+/** Пачка находок одного прохода: листается по страницам в одном сообщении. */
+export interface Batch {
+  userId: number;
+  subId: number;
+  title: string; // название подписки
+  source: string;
+  ids: number[]; // id отправленных карточек (SentItem)
+  total: number; // сколько нашлось всего (ids может быть меньше, если нашлось слишком много)
+  first: boolean; // первый проход подписки
+}
+
 export interface Stats {
   subs: number;
   active: number;

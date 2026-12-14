@@ -1,10 +1,10 @@
 /** Кнопки, плитки и карточки. Цвета кнопок Telegram: style "success" (зелёная), "danger" (красная), "primary" (синяя). */
-import { InlineKeyboard } from "grammy";
+import { InlineKeyboard, Keyboard } from "grammy";
 import type { InlineKeyboardButton } from "grammy/types";
 import { settings } from "./config.js";
 import { SOURCES } from "./sources/index.js";
 import { fmtPrice } from "./sources/base.js";
-import { now, type Item, type Stats, type Sub, type User } from "./types.js";
+import { now, type Batch, type Item, type Stats, type Sub, type User } from "./types.js";
 
 type Style = "success" | "danger" | "primary";
 export const GREEN: Style = "success", RED: Style = "danger", BLUE: Style = "primary";
@@ -128,7 +128,7 @@ export function subText(s: Sub): string {
 
 export function subKb(s: Sub): InlineKeyboard {
   const id = s.id;
-  const toggle = s.active ? btn("⏸ Пауза", `sub:${id}:p`) : btn("▶️ Включить", `sub:${id}:r`, { style: GREEN });
+  const toggle = s.active ? btn("⏸ Приостановить эту", `sub:${id}:p`) : btn("▶️ Включить эту", `sub:${id}:r`, { style: GREEN });
   return kb(
     [toggle, btn("🔍 Проверить сейчас", `sub:${id}:c`, { style: BLUE })],
     [btn("⏱ Как часто", `sub:${id}:i`), btn("🗑 Удалить", `sub:${id}:d`, { style: RED })],
@@ -203,6 +203,65 @@ export function settingsText(user: Pick<User, "quiet" | "paused"> | null): strin
 
 export function settingsKb(user: Pick<User, "quiet" | "paused"> | null): InlineKeyboard {
   const quiet = user?.quiet ? btn("🌙 Ночью без звука: вкл", "set:quiet") : btn("🔔 Ночью со звуком", "set:quiet");
-  const pause = user?.paused ? btn("▶️ Возобновить всё", "set:pause", { style: GREEN }) : btn("⏸ Остановить всё", "set:pause", { style: RED });
+  const pause = user?.paused ? btn("▶️ Снять с паузы", "set:pause", { style: GREEN }) : btn("⏸ Пауза: не присылать находки", "set:pause", { style: RED });
   return kb([quiet], [pause], [btn("⬅️ В меню", "home")]);
+}
+
+// ---------- список находок с листанием ----------
+export const PAGE_SIZE = 5;
+export const pageCount = (b: Pick<Batch, "ids">) => Math.max(1, Math.ceil(b.ids.length / PAGE_SIZE));
+
+/** Одна страница списка находок. items — объявления этой страницы, по порядку. */
+export function batchText(b: Batch, items: Item[], page: number): string {
+  const src = SOURCES[b.source];
+  const pages = pageCount(b);
+  const head = b.first
+    ? `✅ Подписка «${e(b.title)}» работает. Нашёл подходящих: <b>${b.ids.length}</b>. Дальше пришлю только новое.`
+    : `🆕 ${src?.emoji ?? ""} «${e(b.title)}»: новых <b>${b.ids.length}</b>`;
+  const more = b.total > b.ids.length ? `\n<i>Нашлось ${b.total}, показываю первые ${b.ids.length}. Остальное смотри на сайте или сузь условия.</i>` : "";
+  const rows = items.map((it, i) => {
+    const n = page * PAGE_SIZE + i + 1;
+    const title = e(it.title.slice(0, 120));
+    const link = it.url.startsWith("http") ? `<a href="${e(it.url).replace(/"/g, "&quot;")}">${title}</a>` : title;
+    const meta = [`💰 ${e(fmtPrice(it.price, it.priceText))}`, it.badge ? e(it.badge) : "", it.location ? `📍 ${e(it.location.slice(0, 60))}` : ""].filter(Boolean).join(" · ");
+    const why = it.reason ? `\n🤖 ${e(it.reason.slice(0, 140))}` : "";
+    return `<b>${n}.</b> ${link}\n${meta}${why}`;
+  });
+  const foot = `\n\n<i>Страница ${page + 1} из ${pages}. Нажми номер, чтобы открыть карточку с фото и кнопками ⭐ 👍 👎.</i>`;
+  let out = `${head}${more}\n\n${rows.join("\n\n")}${foot}`;
+  if (out.length > 4000) out = out.slice(0, 3990) + "…"; // страховка от лимита 4096
+  return out;
+}
+
+/** Кнопки страницы: номера находок и листание ◀️ ▶️. */
+export function batchKb(batchId: number, b: Pick<Batch, "ids">, page: number): InlineKeyboard {
+  const pages = pageCount(b);
+  const ids = b.ids.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
+  const nums = ids.map((id, i) => btn(String(page * PAGE_SIZE + i + 1), `op:${id}`));
+  const nav =
+    pages > 1
+      ? [
+          page > 0 ? btn("◀️ Назад", `pg:${batchId}:${page - 1}`) : btn("·", "noop"),
+          btn(`${page + 1}/${pages}`, "noop"),
+          page < pages - 1 ? btn("Вперёд ▶️", `pg:${batchId}:${page + 1}`, { style: BLUE }) : btn("·", "noop"),
+        ]
+      : null;
+  return kb(nums, nav);
+}
+
+// ---------- нижняя клавиатура над полем ввода ----------
+export const PAUSE_LABEL = "⏸ Пауза: не присылать находки";
+export const RESUME_LABEL = "▶️ Снять с паузы";
+export const MENU_LABEL = "🏠 Меню";
+export const SUBS_LABEL = "📋 Мои подписки";
+
+export function replyKb(paused: boolean): Keyboard {
+  return new Keyboard().text(paused ? RESUME_LABEL : PAUSE_LABEL).row().text(MENU_LABEL).text(SUBS_LABEL).resized().persistent();
+}
+
+export function pauseText(paused: boolean): string {
+  return paused
+    ? "⏸ <b>Пауза включена.</b> Я перестал проверять сайты и присылать находки по всем подпискам. " +
+        "Подписки, настройки и избранное сохранены.\n\nЧтобы снова получать новое, нажми «▶️ Снять с паузы» внизу."
+    : "▶️ <b>Пауза снята.</b> Снова проверяю подписки по расписанию и присылаю новые находки.";
 }

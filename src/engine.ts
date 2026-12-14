@@ -5,11 +5,10 @@ import { settings } from "./config.js";
 import { BlockedError, NotConfigured, SourceError, toNum } from "./sources/base.js";
 import { SOURCES } from "./sources/index.js";
 import type { Store } from "./store/types.js";
-import { now, type Item, type Params, type Sub, type User } from "./types.js";
-import { e, itemCaption, itemKb } from "./ui.js";
+import { now, type Batch, type Item, type Params, type Sub, type User } from "./types.js";
+import { PAGE_SIZE, batchKb, batchText, e, itemCaption, itemKb } from "./ui.js";
 
-export const MAX_PER_RUN = 8; // больше за один проход не шлём, чтобы не заваливать чат
-export const PREVIEW_ON_START = 3; // при создании подписки показываем несколько свежих находок
+export const MAX_BATCH = 50; // больше за один проход не сохраняем: остальное лучше смотреть на сайте
 export const MIN_MARKET_SAMPLES = 6;
 
 /** Часть Bot API, которая нужна движку (в тестах подставляется заглушка). */
@@ -94,19 +93,18 @@ export class Engine {
     }
 
     await this.store.markSeen(sub.id, raw.map((i) => i.id));
-    const toSend = fresh.slice(0, first ? PREVIEW_ON_START : MAX_PER_RUN);
+    // Одна находка приходит карточкой с фото. Несколько — одним сообщением-списком по 5 штук с листанием.
+    const batch = fresh.slice(0, MAX_BATCH);
     let sent = 0;
-    for (const it of toSend) if (await this.sendItem(sub, it)) sent++;
-    const extra = fresh.length - toSend.length;
-    if (first) {
+    if (batch.length === 1) sent = (await this.sendItem(sub, batch[0])) ? 1 : 0;
+    else if (batch.length > 1) sent = await this.sendBatch(sub, batch, fresh.length, first);
+    if (first && batch.length <= 1) {
       await this.sendText(
         sub.userId,
         sent
-          ? `✅ Подписка «${e(sub.title)}» работает. Выше свежие находки, дальше буду присылать только новое.`
+          ? `✅ Подписка «${e(sub.title)}» работает. Выше свежая находка, дальше буду присылать только новое.`
           : `✅ Подписка «${e(sub.title)}» работает. Сейчас подходящего нет, пришлю, как появится.`,
       );
-    } else if (extra > 0) {
-      await this.sendText(sub.userId, `…и ещё ${extra} по «${e(sub.title)}». Открой поиск на сайте или сузь условия.`);
     }
     const status = `ок: на странице ${raw.length}, подошло ${candidates.length}, новых ${fresh.length}, отправлено ${sent}`;
     await this.store.markRun(sub.id, status, true);
@@ -144,24 +142,49 @@ export class Engine {
   }
 
   async sendItem(sub: Sub, it: Item): Promise<boolean> {
-    const uid = sub.userId;
-    const user = await this.store.getUser(uid);
-    const sentId = await this.store.addSent(sub.id, uid, sub.source, it);
-    const silent = this.silent(user);
-    const markup = itemKb(it, sentId);
+    const sentId = await this.store.addSent(sub.id, sub.userId, sub.source, it);
+    const silent = this.silent(await this.store.getUser(sub.userId));
+    return this.sendCard(sub.userId, sub.source, sub.title, it, sentId, { silent });
+  }
+
+  /** Сохраняет пачку находок и присылает первую страницу списка. Возвращает, сколько находок в пачке. */
+  async sendBatch(sub: Sub, items: Item[], total: number, first: boolean): Promise<number> {
+    const ids: number[] = [];
+    for (const it of items) ids.push(await this.store.addSent(sub.id, sub.userId, sub.source, it));
+    const b: Batch = { userId: sub.userId, subId: sub.id, title: sub.title, source: sub.source, ids, total, first };
+    await this.store.setMeta(`batch:${ids[0]}`, JSON.stringify(b));
+    const silent = this.silent(await this.store.getUser(sub.userId));
+    const ok = await this.withRetry(sub.userId, () =>
+      this.api.sendMessage(sub.userId, batchText(b, items.slice(0, PAGE_SIZE), 0), {
+        parse_mode: "HTML", reply_markup: batchKb(ids[0], b, 0), disable_notification: silent, link_preview_options: { is_disabled: true },
+      }),
+    );
+    return ok ? ids.length : 0;
+  }
+
+  /** Карточка одной находки: фото, описание и кнопки ⭐ 👍 👎. */
+  async sendCard(uid: number, source: string, subTitle: string, it: Item, sentId: number, o: { silent?: boolean; saved?: boolean; feedback?: number } = {}): Promise<boolean> {
+    const markup = itemKb(it, sentId, o.saved, o.feedback);
+    return this.withRetry(uid, async () => {
+      if (it.image) {
+        try {
+          await this.api.sendPhoto(uid, it.image, { caption: itemCaption(it, source, subTitle, 1024), parse_mode: "HTML", reply_markup: markup, disable_notification: o.silent });
+          return;
+        } catch (ex) {
+          if (!(ex instanceof GrammyError && ex.error_code === 400)) throw ex; // картинку не скачать: шлём текстом
+        }
+      }
+      await this.api.sendMessage(uid, itemCaption(it, source, subTitle, 4000), {
+        parse_mode: "HTML", reply_markup: markup, disable_notification: o.silent, link_preview_options: { is_disabled: true },
+      });
+    });
+  }
+
+  /** До трёх попыток с ожиданием при 429; false, если отправить не вышло. */
+  private async withRetry(uid: number, send: () => Promise<unknown>): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        if (it.image) {
-          try {
-            await this.api.sendPhoto(uid, it.image, { caption: itemCaption(it, sub.source, sub.title, 1024), parse_mode: "HTML", reply_markup: markup, disable_notification: silent });
-            return true;
-          } catch (ex) {
-            if (!(ex instanceof GrammyError && ex.error_code === 400)) throw ex; // картинку не скачать: шлём текстом
-          }
-        }
-        await this.api.sendMessage(uid, itemCaption(it, sub.source, sub.title, 4000), {
-          parse_mode: "HTML", reply_markup: markup, disable_notification: silent, link_preview_options: { is_disabled: true },
-        });
+        await send();
         return true;
       } catch (ex) {
         if (ex instanceof GrammyError) {

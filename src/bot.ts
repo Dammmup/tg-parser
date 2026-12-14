@@ -12,7 +12,7 @@ import { checkUrl as olxUrl } from "./sources/olx.js";
 import { SourceError, fmtPrice } from "./sources/base.js";
 import { SOURCES, defaults } from "./sources/index.js";
 import type { Store } from "./store/types.js";
-import type { Params } from "./types.js";
+import type { Batch, Params } from "./types.js";
 import * as ui from "./ui.js";
 import { BLUE, GREEN, btn, e, kb } from "./ui.js";
 
@@ -26,8 +26,8 @@ export const COMMANDS = [
   { command: "stats", description: "Статистика" },
   { command: "app", description: "Открыть приложение" },
   { command: "panel", description: "Веб-панель в браузере" },
-  { command: "pause", description: "Остановить уведомления" },
-  { command: "resume", description: "Возобновить уведомления" },
+  { command: "pause", description: "Пауза: не присылать находки" },
+  { command: "resume", description: "Снять с паузы" },
   { command: "help", description: "Как пользоваться" },
 ];
 
@@ -122,10 +122,31 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
   });
 
   // ---------- главное меню ----------
+  /** Пауза для всех подписок: понятный текст и кнопка над полем ввода. */
+  async function setPaused(ctx: Context, paused: boolean) {
+    await store.setUserFlag(ctx.from!.id, "paused", paused);
+    await ctx.reply(ui.pauseText(paused), { reply_markup: ui.replyKb(paused) });
+  }
+
   bot.command(["start", "menu", "new"], async (ctx) => {
     await wiz.delete(ctx.from!.id);
     if (ctx.match === "panel") return sendPanelLink(ctx);
+    if (ctx.message?.text.startsWith("/start")) {
+      // кнопки над полем ввода: пауза, меню, подписки
+      const user = await store.getUser(ctx.from!.id);
+      await ctx.reply("Кнопки внизу всегда под рукой: ⏸ пауза для всех находок, 🏠 меню и 📋 подписки.", { reply_markup: ui.replyKb(Boolean(user?.paused)) });
+    }
     await showHome(ctx);
+  });
+  bot.hears(ui.PAUSE_LABEL, (ctx) => setPaused(ctx, true));
+  bot.hears(ui.RESUME_LABEL, (ctx) => setPaused(ctx, false));
+  bot.hears(ui.MENU_LABEL, async (ctx) => {
+    await wiz.delete(ctx.from!.id);
+    await showHome(ctx);
+  });
+  bot.hears(ui.SUBS_LABEL, async (ctx) => {
+    const subs = await store.listSubs(ctx.from!.id);
+    await ctx.reply(ui.subsText(subs), { reply_markup: ui.subsKb(subs) });
   });
   bot.callbackQuery("home", async (ctx) => {
     await wiz.delete(ctx.from.id);
@@ -237,10 +258,10 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
     if (!sub) return ctx.answerCallbackQuery({ text: "Подписка не найдена", show_alert: true });
     if (act === "p") {
       await store.updateSub(id, uid, { active: false });
-      await ctx.answerCallbackQuery({ text: "⏸ На паузе" });
+      await ctx.answerCallbackQuery({ text: `⏸ «${sub.title}» приостановлена. Остальные подписки работают как раньше.`, show_alert: true });
     } else if (act === "r") {
       await store.updateSub(id, uid, { active: true });
-      await ctx.answerCallbackQuery({ text: "▶️ Включена" });
+      await ctx.answerCallbackQuery({ text: `▶️ «${sub.title}» снова проверяется` });
     } else if (act === "c") {
       await ctx.answerCallbackQuery({ text: "🔍 Проверяю…" });
       const s0 = sub;
@@ -302,6 +323,44 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
     }
   });
 
+  // ---------- список находок: листание и открытие карточки ----------
+  async function getBatch(id: number, uid: number): Promise<Batch | null> {
+    const raw = await store.getMeta(`batch:${id}`);
+    if (!raw) return null;
+    const b = JSON.parse(raw) as Batch;
+    return b.userId === uid ? b : null;
+  }
+
+  bot.callbackQuery(/^pg:(\d+):(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    const uid = ctx.from.id;
+    const b = await getBatch(id, uid);
+    if (!b) return ctx.answerCallbackQuery({ text: "Этот список уже недоступен", show_alert: true });
+    const page = Math.min(Math.max(0, Number(ctx.match[2])), ui.pageCount(b) - 1);
+    const ids = b.ids.slice(page * ui.PAGE_SIZE, (page + 1) * ui.PAGE_SIZE);
+    const items = [];
+    for (const sid of ids) {
+      const row = await store.getSent(sid, uid);
+      if (row) items.push(row.data);
+    }
+    await ctx.answerCallbackQuery();
+    try {
+      await ctx.editMessageText(ui.batchText(b, items, page), { reply_markup: ui.batchKb(id, b, page), ...noPreview });
+    } catch {
+      /* та же страница */
+    }
+  });
+
+  bot.callbackQuery(/^op:(\d+)$/, async (ctx) => {
+    const sentId = Number(ctx.match[1]);
+    const uid = ctx.from.id;
+    const row = await store.getSent(sentId, uid);
+    if (!row) return ctx.answerCallbackQuery({ text: "Объявление не найдено", show_alert: true });
+    await ctx.answerCallbackQuery();
+    const sub = await store.getSub(row.subId, uid);
+    await engine.sendCard(uid, row.source, sub?.title ?? row.title, row.data, sentId, { saved: row.saved, feedback: row.feedback });
+  });
+
   async function favView(uid: number): Promise<[string, InlineKeyboard]> {
     const items = await store.savedItems(uid);
     const text = !items.length
@@ -328,12 +387,11 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
     user = await store.getUser(uid);
     await editOrSend(ctx, ui.settingsText(user), ui.settingsKb(user));
     await ctx.answerCallbackQuery();
+    if (ctx.match[1] === "pause") await ctx.reply(ui.pauseText(Boolean(user?.paused)), { reply_markup: ui.replyKb(Boolean(user?.paused)) });
   });
 
   bot.command(["pause", "resume"], async (ctx) => {
-    const paused = ctx.message!.text.startsWith("/pause");
-    await store.setUserFlag(ctx.from!.id, "paused", paused);
-    await ctx.reply(paused ? "⏸ Все уведомления на паузе. /resume, чтобы вернуть." : "▶️ Уведомления снова включены.");
+    await setPaused(ctx, ctx.message!.text.startsWith("/pause"));
   });
 
   async function statsText(uid: number) {

@@ -18,7 +18,7 @@ import { buildUrl as krishaUrl, parsePage as krishaParse } from "../src/sources/
 import { checkUrl as olxCheck, parseApi as olxApi, parsePage as olxPage } from "../src/sources/olx.js";
 import { MemoryStore } from "../src/store/memory.js";
 import { makeItem, type Item } from "../src/types.js";
-import { homeKb, itemCaption, itemKb, when } from "../src/ui.js";
+import { PAUSE_LABEL, RESUME_LABEL, batchKb, batchText, homeKb, itemCaption, itemKb, replyKb, when } from "../src/ui.js";
 import { checkInitData, createWebHandler } from "../src/web.js";
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -123,6 +123,49 @@ it("цветные кнопки и карточка", () => {
   expect(when("2026-12-13 10:00")).toBe("13.12 10:00");
 });
 
+it("список находок по 5 с листанием и кнопка паузы", async () => {
+  const items = Array.from({ length: 12 }, (_, i) => makeItem({ id: String(i), title: `Стул ${i + 1}`, url: `https://www.olx.kz/d/${i}`, price: 1000 * (i + 1), location: "Алматы" }));
+  const b = { userId: 1, subId: 3, title: "Стулья", source: "olx", ids: items.map((_, i) => 100 + i), total: 12, first: false };
+  const p0 = batchText(b, items.slice(0, 5), 0);
+  expect(p0).toContain("новых <b>12</b>");
+  expect(p0).toContain("Стул 5");
+  expect(p0).not.toContain("Стул 6");
+  expect(p0).toContain("Страница 1 из 3");
+  const k0 = batchKb(100, b, 0).inline_keyboard;
+  expect(k0[0].map((x) => x.text)).toEqual(["1", "2", "3", "4", "5"]);
+  expect(k0[0][0]).toMatchObject({ callback_data: "op:100" });
+  expect(k0[1][0]).toMatchObject({ callback_data: "noop" }); // назад некуда
+  expect(k0[1][2]).toMatchObject({ callback_data: "pg:100:1" });
+  const k2 = batchKb(100, b, 2).inline_keyboard;
+  expect(k2[0].map((x) => x.text)).toEqual(["11", "12"]);
+  expect(k2[1][0]).toMatchObject({ callback_data: "pg:100:1" });
+  expect(k2[1][2]).toMatchObject({ callback_data: "noop" });
+  expect(batchText(b, items.slice(10), 2)).toContain("<b>11.</b>");
+  // два объявления: одна страница, без кнопок листания
+  expect(batchKb(100, { ids: [1, 2] }, 0).inline_keyboard.length).toBe(1);
+
+  const kb = replyKb(false);
+  expect(kb.keyboard[0][0]).toMatchObject({ text: PAUSE_LABEL });
+  expect(kb.is_persistent).toBe(true);
+  expect(replyKb(true).keyboard[0][0]).toMatchObject({ text: RESUME_LABEL });
+
+  // движок: 12 новых приходят одним сообщением, сохраняются все и открываются по номеру
+  const store = new MemoryStore();
+  await store.upsertUser(1, "Дамир");
+  const api = new FakeApi();
+  const eng = new Engine(api, store);
+  SOURCES.olx.fetch = async () => items;
+  const sid = await store.addSub(1, "olx", "Стулья", { ...defaults("olx"), ai: false, mode: "any", city: "", max_price: 100000 }, 10);
+  const [sent] = await eng.runSub((await store.getSub(sid))!);
+  expect(sent).toBe(12);
+  expect(api.messages.length).toBe(1);
+  expect(api.messages[0]).toContain("Страница 1 из 3");
+  const saved = await store.recentSent(1, 50);
+  expect(saved.length).toBe(12);
+  const meta = JSON.parse((await store.getMeta(`batch:${Math.min(...saved.map((x) => x.id))}`))!);
+  expect(meta.ids.length).toBe(12);
+});
+
 // ---------- подпись initData ----------
 function sign(data: Record<string, string>, token: string): string {
   const check = Object.keys(data).sort().map((k) => `${k}=${data[k]}`).join("\n");
@@ -159,7 +202,12 @@ it("движок: первые находки, без повторов, ново
   let [sent, status] = await eng.runSub((await store.getSub(sid))!);
   expect(sent).toBe(2);
   expect(status).toContain("отправлено 2");
-  expect(api.messages.some((m) => m.includes("работает"))).toBe(true);
+  // две находки пришли одним списком, а не двумя карточками
+  expect(api.photos.length).toBe(0);
+  expect(api.messages.length).toBe(1);
+  expect(api.messages[0]).toContain("работает");
+  expect(api.messages[0]).toContain("<b>1.</b>");
+  expect(api.messages[0]).toContain("<b>2.</b>");
   // второй проход: ничего нового
   [sent] = await eng.runSub((await store.getSub(sid))!);
   expect(sent).toBe(0);

@@ -1,0 +1,31 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  # Необязательно: своя MongoDB рядом с ботом, если не пользуешься Atlas.
+  # Запуск: docker compose --profile mongo up -d, а в .env: MONGODB_URI=mongodb://mongo:27017
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo-data:/data/db
+    restart: unless-stopped
+    profiles: ["mongo"]
+
+  # Необязательно: HTTPS-адрес для Mini App через Cloudflare Tunnel.
+  # Создай туннель в панели Cloudflare (Zero Trust → Tunnels), направь его на http://bot:8080
+  # и впиши токен туннеля в .env как CLOUDFLARE_TUNNEL_TOKEN. Запуск: docker compose --profile tunnel up -d
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on: [bot]
+    restart: unless-stopped
+    profiles: ["tunnel"]
+
+volumes:
+  mongo-data:

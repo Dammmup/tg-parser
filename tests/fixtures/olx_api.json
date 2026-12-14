@@ -1,0 +1,13 @@
+{"data":[
+ {"id":101,"url":"https://www.olx.kz/d/obyavlenie/divan-ID101.html","title":"Отдам диван, самовывоз","description":"Диван в хорошем состоянии.<br>Самовывоз с 5 этажа","created_time":"2026-12-13T08:00:00+05:00","last_refresh_time":"2026-12-13T09:00:00+05:00","business":false,
+  "params":[{"key":"price","name":"Цена","type":"price","value":{"value":0,"type":"free","label":"Бесплатно","currency":"KZT"}}],
+  "location":{"city":{"name":"Алматы"},"district":{"name":"Бостандыкский р-н"}},"photos":[{"link":"https://img.olx.kz/x;s={width}x{height}"}],"category":{"id":5}},
+ {"id":102,"url":"https://www.olx.kz/d/obyavlenie/kotenok-ID102.html","title":"Котёнок в хорошие руки","description":"Нуждается в тепле, приучен к лотку","created_time":"2026-12-13T08:10:00+05:00","business":false,
+  "params":[{"key":"price","value":{"value":0,"type":"free","label":"Даром"}}],"location":{"city":{"name":"Алматы"}},"photos":[]},
+ {"id":103,"url":"https://www.olx.kz/d/obyavlenie/shkaf-ID103.html","title":"Шкаф за шоколадку","description":"Заберите сами","business":false,
+  "params":[{"key":"price","value":{"value":500,"type":"price","label":"500 ₸"}}],"location":{"city":{"name":"Алматы"}},"photos":[]},
+ {"id":104,"url":"https://www.olx.kz/d/obyavlenie/stol-ID104.html","title":"Стол даром","description":"Самовывоз","business":false,
+  "params":[{"key":"price","value":{"value":0,"type":"free","label":"Бесплатно"}}],"location":{"city":{"name":"Астана"}},"photos":[]},
+ {"id":105,"url":"https://www.olx.kz/d/obyavlenie/x-ID105.html","title":"Стиральная машина","description":"Продаю","business":true,
+  "params":[{"key":"price","value":{"value":45000,"type":"price","label":"45 000 ₸"}}],"location":{"city":{"name":"Алматы"}},"photos":[]}
+]}

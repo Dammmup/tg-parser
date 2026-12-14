@@ -1,0 +1,4 @@
+{"items":[{"id":"9001","name":"Python-разработчик","salary":{"from":800000,"to":1200000,"currency":"KZT","gross":false},
+ "employer":{"name":"Kaspi","logo_urls":{"240":"https://hhcdn.ru/l.png"}},"area":{"name":"Алматы"},"alternate_url":"https://hh.kz/vacancy/9001",
+ "published_at":"2026-12-13T09:00:00+0500","snippet":{"requirement":"Опыт с <highlighttext>Python</highlighttext> от 3 лет","responsibility":"Разработка сервисов"},
+ "schedule":{"name":"Полный день"},"experience":{"name":"3–6 лет"}}]}

@@ -1,0 +1,30 @@
+{
+  "name": "telegram-parser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Личный Telegram-бот: OLX, Krisha, Kolesa, hh, госзакуп, скидки. Отбор на Groq.",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "build": "tsc -p tsconfig.json",
+    "lint": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vercel/functions": "^4.0.0",
+    "cheerio": "^1.2.0",
+    "grammy": "^1.48.0",
+    "groq-sdk": "^1.6.0",
+    "mongodb": "^7.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

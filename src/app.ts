@@ -74,7 +74,10 @@ export function buildApp(store: Store, botInfo?: BotFullInfo): App {
   engine.api = bot.api;
   const web = createFetchHandler({ store, engine, botUsername: () => store.getMeta("bot_username") });
   // Telegram ждёт ответ на вебхук; долгие проверки бот запускает в фоне, поэтому хватит 25 секунд
-  const hook = webhookCallback(bot, "std/http", { secretToken: webhookSecret(), timeoutMilliseconds: 25_000, onTimeout: "return" });
+  // Обработчик вебхука создаём лениво: grammY запрещает bot.start() (long polling), если webhookCallback уже создан
+  let hookFn: ((req: Request) => Promise<Response>) | undefined;
+  const hook = (req: Request): Promise<Response> =>
+    (hookFn ??= webhookCallback(bot, "std/http", { secretToken: webhookSecret(), timeoutMilliseconds: 25_000, onTimeout: "return" }))(req);
 
   const handle = async (req: Request): Promise<Response> => {
     const { pathname } = new URL(req.url);

@@ -25,6 +25,19 @@ export function looksLikeChallenge(text: string): boolean {
   return CHALLENGE_MARKERS.some((m) => head.includes(m));
 }
 
+/**
+ * Посредник с казахстанским адресом (relay/kz-relay.php на любом казахстанском PHP-хостинге).
+ * OLX и Krisha отвечают 403 запросам из-за рубежа (Vercel, зарубежные VPS). Если задан FETCH_RELAY_URL,
+ * запросы к ним идут через посредника; ключ FETCH_RELAY_KEY уходит в заголовке X-Relay-Key.
+ */
+const RELAY_HOSTS = /(^|\.)(olx|krisha)\.kz$/i;
+export function viaRelay(url: string): { url: string; headers: Record<string, string> } {
+  const relay = process.env.FETCH_RELAY_URL ?? "";
+  if (!relay || !RELAY_HOSTS.test(new URL(url).hostname)) return { url, headers: {} };
+  const key = process.env.FETCH_RELAY_KEY ?? "";
+  return { url: `${relay}${relay.includes("?") ? "&" : "?"}u=${encodeURIComponent(url)}`, headers: key ? { "X-Relay-Key": key } : {} };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** HTTP-клиент: между запросами к одному сайту держит паузу HOST_DELAY_SEC. */
@@ -52,11 +65,12 @@ export class Http {
     await this.waitTurn(host);
     let r: Response;
     try {
-      r = await fetch(url, {
+      const target = viaRelay(url);
+      r = await fetch(target.url, {
         redirect: "follow",
         signal: AbortSignal.timeout(25_000),
         ...init,
-        headers: { "User-Agent": settings.userAgent, "Accept-Language": "ru-RU,ru;q=0.9,kk;q=0.6,en;q=0.5", ...(init.headers ?? {}) },
+        headers: { "User-Agent": settings.userAgent, "Accept-Language": "ru-RU,ru;q=0.9,kk;q=0.6,en;q=0.5", ...(init.headers ?? {}), ...target.headers },
       });
     } catch (e) {
       throw new SourceError(`${host}: сеть недоступна (${(e as Error).name})`);

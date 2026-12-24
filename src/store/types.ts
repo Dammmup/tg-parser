@@ -30,6 +30,8 @@ export interface Store {
   addSent(subId: number, userId: number, source: string, item: Item): Promise<number>;
   getSent(id: number, userId: number): Promise<SentItem | null>;
   setSent(id: number, userId: number, field: "saved" | "feedback", value: number | boolean): Promise<void>;
+  /** Перезаписывает сохранённое объявление (например, когда узнали номер телефона). */
+  setSentItem(id: number, userId: number, item: Item): Promise<void>;
   savedItems(userId: number, limit?: number): Promise<SentItem[]>;
   recentSent(userId: number, limit?: number): Promise<SentItem[]>;
   feedbackExamples(subId: number, value: -1 | 1, limit?: number): Promise<string[]>;

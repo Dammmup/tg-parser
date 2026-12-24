@@ -3,6 +3,7 @@
  * Данные берутся из открытого JSON-поиска OLX (/api/v1/offers/, robots.txt его не закрывает)
  * или со страницы поиска, ссылку на которую пользователь вставил сам (данные встроены в страницу).
  */
+import { extractPhones, normalizePhone } from "../phones.js";
 import { makeItem, type Item, type Params } from "../types.js";
 import { BlockedError, Source, SourceError, http, keywordFilter, priceFilter, stripHtml, toNum, words, type Field } from "./base.js";
 
@@ -24,6 +25,18 @@ const DEFAULT_AI =
 
 const photo = (link: string) => (link ? link.replace("{width}", "640").replace("{height}", "480") : "");
 const isFreeText = (s: string) => /даром|бесплат/i.test(s);
+
+/**
+ * Контакты: номера, которые продавец сам написал в тексте (ищем до обрезки описания), и есть ли номер
+ * под кнопкой «Показать телефон». hasPhone=false значит, что продавец номер не указал и отвечает только в чате.
+ */
+function contactExtra(title: unknown, description: unknown, contact: any): Record<string, unknown> {
+  const phones = extractPhones(`${title ?? ""}\n${stripHtml(String(description ?? ""))}`);
+  return {
+    ...(phones.length ? { phones } : {}),
+    ...(typeof contact?.phone === "boolean" ? { hasPhone: contact.phone } : {}),
+  };
+}
 
 /** Разбор ответа /api/v1/offers/. */
 export function parseApi(data: any): Item[] {
@@ -56,7 +69,7 @@ export function parseApi(data: any): Item[] {
           description: stripHtml(String(o.description ?? "")).slice(0, 1500),
           image: o.photos?.[0]?.link ? photo(o.photos[0].link) : "",
           published: String(o.last_refresh_time ?? o.created_time ?? ""),
-          extra: { business: Boolean(o.business), categoryId: o.category?.id ?? null },
+          extra: { business: Boolean(o.business), categoryId: o.category?.id ?? null, ...contactExtra(o.title, o.description, o.contact) },
         }),
       );
     } catch {
@@ -95,11 +108,29 @@ export function parsePage(page: string): Item[] {
         description: stripHtml(String(a.description ?? "")).slice(0, 1500),
         image: typeof a.photos?.[0] === "string" ? photo(a.photos[0]) : "",
         published: String(a.lastRefreshTime ?? a.createdTime ?? ""),
-        extra: { business: Boolean(a.isBusiness) },
+        extra: { business: Boolean(a.isBusiness), ...contactExtra(a.title, a.description, a.contact) },
       }),
     );
   }
   return items;
+}
+
+/** Разбор ответа limited-phones: {"data":{"phones":["870 123 45678"]}}. */
+export function parsePhones(data: any): string[] {
+  const raw: unknown[] = Array.isArray(data?.data?.phones) ? data.data.phones : [];
+  const out = raw.map((p) => normalizePhone(String(p)) ?? String(p).replace(/[^\d+ ()-]/g, "").trim().slice(0, 20));
+  return [...new Set(out.filter((p) => /\d{5}/.test(p.replace(/\D/g, ""))))].slice(0, 3);
+}
+
+/**
+ * Номер из-под кнопки «Показать телефон»: тот же запрос, что делает сама кнопка на сайте, вход не нужен.
+ * OLX прячет номера от автоматического сбора, поэтому вызываем это только для одного объявления,
+ * которое человек сам открыл или по которому нажал кнопку, и никогда при проверке подписок.
+ * Отказ OLX (лимит, проверка, 4xx) не обходим и не повторяем: ошибка уходит вызывающему.
+ */
+export async function fetchPhones(id: string, timeoutMs = 20_000): Promise<string[]> {
+  if (!/^\d+$/.test(id)) throw new SourceError("OLX: неверный номер объявления");
+  return parsePhones(await http.getJson(`${API}${id}/limited-phones/`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) }));
 }
 
 export function checkUrl(url: string): string {

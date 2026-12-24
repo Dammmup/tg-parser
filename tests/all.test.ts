@@ -111,7 +111,7 @@ it("мастер: ввод текстом и заголовки", () => {
 it("цветные кнопки и карточка", () => {
   const home = homeKb().inline_keyboard.flat();
   expect(home.find((b) => b.text === "📋 Мои подписки")).toMatchObject({ style: "primary", callback_data: "subs" });
-  const item = makeItem({ id: "1", title: "Диван <даром>", url: "https://www.olx.kz/d/1", price: 0, location: "Алматы", description: "x".repeat(3000), published: "2026-12-13T05:00:00Z" });
+  const item = makeItem({ id: "1", title: "Диван <даром>", url: "https://www.olx.kz/d/1", price: 0, location: "Алматы", description: "x".repeat(3000), published: "2026-12-13T05:00:00Z", extra: { hasPhone: false } });
   const k = itemKb(item, 7).inline_keyboard;
   expect(k[0][0]).toMatchObject({ style: "primary", url: item.url });
   expect(k[1][0]).toMatchObject({ style: "success", callback_data: "it:7:s" });

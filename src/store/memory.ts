@@ -86,6 +86,10 @@ export class MemoryStore implements Store {
     if (field === "saved") s.saved = Boolean(value);
     else s.feedback = Number(value) as -1 | 0 | 1;
   }
+  async setSentItem(id: number, userId: number, item: Item) {
+    const s = this.sent.get(id);
+    if (s && s.userId === userId) s.data = structuredClone(item);
+  }
   private byUser(userId: number) { return [...this.sent.values()].filter((s) => s.userId === userId).sort((a, b) => b.ts - a.ts || b.id - a.id); }
   async savedItems(userId: number, limit = 30) { return this.byUser(userId).filter((s) => s.saved).slice(0, limit); }
   async recentSent(userId: number, limit = 30) { return this.byUser(userId).slice(0, limit); }

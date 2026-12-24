@@ -160,11 +160,31 @@ export function when(published: string): string {
   return `${p.day}.${p.month} ${p.hour}:${p.minute}`;
 }
 
+/** Номера, которые уже известны: из текста объявления или после «Показать телефон». */
+export const itemPhones = (item: Item): string[] => (Array.isArray(item.extra?.phones) ? item.extra.phones.map(String) : []);
+
+/** Есть ли смысл спрашивать у OLX номер: объявление с OLX, номера ещё нет, и продавец не скрыл его совсем. */
+export function canRevealPhone(item: Item): boolean {
+  if (itemPhones(item).length || item.extra?.hasPhone === false || !/^\d+$/.test(item.id)) return false;
+  return /^https:\/\/([\w-]+\.)*olx\.kz\//i.test(item.url);
+}
+
+/** Строка о связи с продавцом; пусто, если источник ничего о номере не говорит. */
+export function phoneLine(item: Item, short = false): string {
+  const phones = itemPhones(item);
+  if (phones.length) return `📞 ${e(phones.join(", "))}`;
+  if (item.extra?.hasPhone === false) return short ? "💬 только чат" : "💬 Продавец не указал номер, связь только через чат OLX";
+  if (item.extra?.hasPhone === true && short) return "📞 номер в карточке";
+  return "";
+}
+
 export function itemCaption(item: Item, sourceKey: string, subTitle: string, limit = 1024): string {
   const src = SOURCES[sourceKey];
   const lines = [`${src.emoji} <b>${e(item.title.slice(0, 200))}</b>`];
   lines.push(`💰 <b>${e(fmtPrice(item.price, item.priceText))}</b>` + (item.badge ? `  ${e(item.badge)}` : ""));
   if (item.location) lines.push(`📍 ${e(item.location.slice(0, 120))}`);
+  const phone = phoneLine(item);
+  if (phone) lines.push(phone);
   const w = when(item.published);
   if (w) lines.push(`🕒 ${e(w)}`);
   if (item.reason) lines.push(`🤖 ${e(item.reason)}${item.score !== undefined ? ` · ${item.score}/100` : ""}`);
@@ -182,7 +202,11 @@ export function itemKb(item: Item, sentId: number, saved = false, feedback = 0):
     feedback === -1 ? [btn("👎 Учту, похожие не пришлю", "noop")]
     : feedback === 1 ? [btn("👍 Учту, ищу похожие", "noop")]
     : [btn("👍 В точку", `it:${sentId}:g`), btn("👎 Не то", `it:${sentId}:x`, { style: RED })];
-  return kb(item.url.startsWith("http") ? [btn("🔗 Открыть объявление", undefined, { url: item.url, style: BLUE })] : null, [save, ...fb]);
+  return kb(
+    canRevealPhone(item) ? [btn("📞 Показать телефон", `ph:${sentId}`, { style: GREEN })] : null,
+    item.url.startsWith("http") ? [btn("🔗 Открыть объявление", undefined, { url: item.url, style: BLUE })] : null,
+    [save, ...fb],
+  );
 }
 
 // ---------- настройки ----------
@@ -223,11 +247,11 @@ export function batchText(b: Batch, items: Item[], page: number): string {
     const n = page * PAGE_SIZE + i + 1;
     const title = e(it.title.slice(0, 120));
     const link = it.url.startsWith("http") ? `<a href="${e(it.url).replace(/"/g, "&quot;")}">${title}</a>` : title;
-    const meta = [`💰 ${e(fmtPrice(it.price, it.priceText))}`, it.badge ? e(it.badge) : "", it.location ? `📍 ${e(it.location.slice(0, 60))}` : ""].filter(Boolean).join(" · ");
+    const meta = [`💰 ${e(fmtPrice(it.price, it.priceText))}`, it.badge ? e(it.badge) : "", it.location ? `📍 ${e(it.location.slice(0, 60))}` : "", phoneLine(it, true)].filter(Boolean).join(" · ");
     const why = it.reason ? `\n🤖 ${e(it.reason.slice(0, 140))}` : "";
     return `<b>${n}.</b> ${link}\n${meta}${why}`;
   });
-  const foot = `\n\n<i>Страница ${page + 1} из ${pages}. Нажми номер, чтобы открыть карточку с фото и кнопками ⭐ 👍 👎.</i>`;
+  const foot = `\n\n<i>Страница ${page + 1} из ${pages}. Нажми номер, чтобы открыть карточку с фото, телефоном и кнопками ⭐ 👍 👎.</i>`;
   let out = `${head}${more}\n\n${rows.join("\n\n")}${foot}`;
   if (out.length > 4000) out = out.slice(0, 3990) + "…"; // страховка от лимита 4096
   return out;

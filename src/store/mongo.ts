@@ -153,6 +153,9 @@ export class MongoStore implements Store {
   async setSent(id: number, userId: number, field: "saved" | "feedback", value: number | boolean) {
     await this.sent.updateOne({ _id: id, userId }, { $set: { [field]: field === "saved" ? Boolean(value) : Number(value) } });
   }
+  async setSentItem(id: number, userId: number, item: Item) {
+    await this.sent.updateOne({ _id: id, userId }, { $set: { data: item } });
+  }
   async savedItems(userId: number, limit = 30) {
     return (await this.sent.find({ userId, saved: true }).sort({ ts: -1 }).limit(limit).toArray()).map((d) => MongoStore.out<SentItem>(d)!);
   }

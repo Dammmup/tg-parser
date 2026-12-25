@@ -4,7 +4,8 @@ import type { Item, Params } from "../types.js";
 
 export class SourceError extends Error {
   /** Сайт ответил ошибкой или страница не похожа на ожидаемую. */
-  constructor(msg: string) { super(msg); this.name = "SourceError"; }
+  // status и body заполнены, если сайт ответил кодом 4xx/5xx: по ним источник может понять причину
+  constructor(msg: string, public status?: number, public body?: string) { super(msg); this.name = "SourceError"; }
 }
 export class BlockedError extends SourceError {
   /** Сайт показал проверку «вы не робот» или закрыл доступ. Обходить не пытаемся. */
@@ -77,7 +78,7 @@ export class Http {
     }
     const text = await r.text();
     if ([401, 403, 429].includes(r.status) || (r.status === 503 && looksLikeChallenge(text))) throw new BlockedError(`${host} ответил ${r.status}`);
-    if (r.status >= 400) throw new SourceError(`${host} ответил ${r.status}`);
+    if (r.status >= 400) throw new SourceError(`${host} ответил ${r.status}`, r.status, text.slice(0, 2000));
     return { status: r.status, text };
   }
 

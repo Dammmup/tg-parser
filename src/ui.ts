@@ -163,14 +163,20 @@ export function when(published: string): string {
 /** Номера, которые уже известны: из текста объявления или после «Показать телефон». */
 export const itemPhones = (item: Item): string[] => (Array.isArray(item.extra?.phones) ? item.extra.phones.map(String) : []);
 
+/** Объявление с OLX, о котором можно спросить сам OLX. */
+export const isOlxItem = (item: Item): boolean => /^\d+$/.test(item.id) && /^https:\/\/([\w-]+\.)*olx\.kz\//i.test(item.url);
+
+/** При последнем открытии OLX ответил, что объявления больше нет. */
+export const isGoneItem = (item: Item): boolean => item.extra?.gone === true;
+
 /** Есть ли смысл спрашивать у OLX номер: объявление с OLX, номера ещё нет, и продавец не скрыл его совсем. */
 export function canRevealPhone(item: Item): boolean {
-  if (itemPhones(item).length || item.extra?.hasPhone === false || !/^\d+$/.test(item.id)) return false;
-  return /^https:\/\/([\w-]+\.)*olx\.kz\//i.test(item.url);
+  return isOlxItem(item) && !isGoneItem(item) && !itemPhones(item).length && item.extra?.hasPhone !== false;
 }
 
 /** Строка о связи с продавцом; пусто, если источник ничего о номере не говорит. */
 export function phoneLine(item: Item, short = false): string {
+  if (isGoneItem(item)) return short ? "🚫 уже снято" : "";
   const phones = itemPhones(item);
   if (phones.length) return `📞 ${e(phones.join(", "))}`;
   if (item.extra?.hasPhone === false) return short ? "💬 только чат" : "💬 Продавец не указал номер, связь только через чат OLX";
@@ -181,6 +187,7 @@ export function phoneLine(item: Item, short = false): string {
 export function itemCaption(item: Item, sourceKey: string, subTitle: string, limit = 1024): string {
   const src = SOURCES[sourceKey];
   const lines = [`${src.emoji} <b>${e(item.title.slice(0, 200))}</b>`];
+  if (isGoneItem(item)) lines.push("🚫 <b>Уже снято:</b> этого объявления на OLX больше нет");
   lines.push(`💰 <b>${e(fmtPrice(item.price, item.priceText))}</b>` + (item.badge ? `  ${e(item.badge)}` : ""));
   if (item.location) lines.push(`📍 ${e(item.location.slice(0, 120))}`);
   const phone = phoneLine(item);
@@ -204,7 +211,7 @@ export function itemKb(item: Item, sentId: number, saved = false, feedback = 0):
     : [btn("👍 В точку", `it:${sentId}:g`), btn("👎 Не то", `it:${sentId}:x`, { style: RED })];
   return kb(
     canRevealPhone(item) ? [btn("📞 Показать телефон", `ph:${sentId}`, { style: GREEN })] : null,
-    item.url.startsWith("http") ? [btn("🔗 Открыть объявление", undefined, { url: item.url, style: BLUE })] : null,
+    item.url.startsWith("http") && !isGoneItem(item) ? [btn("🔗 Открыть объявление", undefined, { url: item.url, style: BLUE })] : null,
     [save, ...fb],
   );
 }

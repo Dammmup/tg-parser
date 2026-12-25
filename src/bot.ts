@@ -8,7 +8,7 @@ import type { Engine } from "./engine.js";
 import { INSTANT, WIZARDS, parseInput } from "./presets.js";
 import { checkUrl as kolesaUrl } from "./sources/kolesa.js";
 import { checkUrl as krishaUrl } from "./sources/krisha.js";
-import { checkUrl as olxUrl, fetchPhones } from "./sources/olx.js";
+import { GoneError, checkOffer, checkUrl as olxUrl, fetchPhones } from "./sources/olx.js";
 import { BlockedError, SourceError, fmtPrice } from "./sources/base.js";
 import { SOURCES, defaults } from "./sources/index.js";
 import type { Store } from "./store/types.js";
@@ -324,14 +324,27 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
   });
 
   // ---------- телефон продавца ----------
-  /** Спрашивает у OLX номер одного объявления и запоминает его, чтобы второй раз не спрашивать. */
-  async function revealPhones(row: SentItem, timeoutMs: number): Promise<string[]> {
-    const phones = await fetchPhones(row.data.id, timeoutMs);
-    if (phones.length) {
-      row.data.extra = { ...row.data.extra, phones };
-      await store.setSentItem(row.id, row.userId, row.data);
+  /**
+   * Спрашивает у OLX об одном объявлении и запоминает ответ: номер телефона, «только чат» или «уже снято».
+   * Номер ещё не знаем: хватает запроса телефона, он же отвечает, живо ли объявление. Иначе проверяем само объявление.
+   */
+  async function refresh(row: SentItem, timeoutMs: number): Promise<void> {
+    const extra = { ...row.data.extra };
+    try {
+      if (ui.canRevealPhone(row.data)) {
+        const phones = await fetchPhones(row.data.id, timeoutMs);
+        if (phones.length) extra.phones = phones;
+        else extra.hasPhone = false;
+      } else await checkOffer(row.data.id, timeoutMs);
+      delete extra.gone; // продавец мог вернуть объявление
+    } catch (ex) {
+      if (!(ex instanceof GoneError)) throw ex;
+      extra.gone = true;
     }
-    return phones;
+    // сам номер в логи не пишем
+    console.log(`olx ${row.data.id}: ${extra.gone ? "снято" : extra.phones ? "живо, номер есть" : extra.hasPhone === false ? "живо, только чат" : "живо"}`);
+    row.data.extra = extra;
+    await store.setSentItem(row.id, row.userId, row.data);
   }
 
   bot.callbackQuery(/^ph:(\d+)$/, async (ctx) => {
@@ -344,10 +357,7 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
     await ctx.answerCallbackQuery({ text: "📞 Спрашиваю номер у OLX…" });
     background(async () => {
       try {
-        if (ui.canRevealPhone(row.data) && !(await revealPhones(row, 20_000)).length) {
-          await ctx.reply("📞 OLX не отдал номер этого объявления. Напиши продавцу в чат на OLX.");
-          return;
-        }
+        if (ui.canRevealPhone(row.data)) await refresh(row, 20_000);
       } catch (ex) {
         if (!(ex instanceof SourceError)) throw ex;
         await ctx.reply(
@@ -367,7 +377,7 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
         if (ctx.callbackQuery.message?.photo) await ctx.editMessageCaption({ caption: ui.itemCaption(fresh.data, row.source, title, 1024), ...markup });
         else await ctx.editMessageText(ui.itemCaption(fresh.data, row.source, title, 4000), { ...markup, ...noPreview });
       } catch {
-        await ctx.reply(ui.phoneLine(fresh.data) || "📞 Номера нет."); // карточку уже не изменить: пришлём номер отдельно
+        await ctx.reply(ui.isGoneItem(fresh.data) ? "🚫 Объявление уже снято с OLX." : ui.phoneLine(fresh.data) || "📞 Номера нет."); // карточку уже не изменить: пришлём номер отдельно
       }
     }, "show phone");
   });
@@ -407,8 +417,8 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
     if (!row) return ctx.answerCallbackQuery({ text: "Объявление не найдено", show_alert: true });
     await ctx.answerCallbackQuery();
     background(async () => {
-      // человек сам открыл это объявление: сразу узнаём номер; не вышло — в карточке останется кнопка
-      if (ui.canRevealPhone(row.data)) await revealPhones(row, 8_000).catch((ex) => console.warn(`phone: ${(ex as Error).message}`));
+      // человек сам открыл это объявление: узнаём, живо ли оно, и номер; не вышло — карточка придёт как есть
+      if (ui.isOlxItem(row.data)) await refresh(row, 8_000).catch((ex) => console.warn(`olx ${row.data.id}: ${(ex as Error).message}`));
       const sub = await store.getSub(row.subId, uid);
       await engine.sendCard(uid, row.source, sub?.title ?? row.title, row.data, sentId, { saved: row.saved, feedback: row.feedback });
     }, "open card");

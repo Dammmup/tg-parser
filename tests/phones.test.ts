@@ -4,7 +4,8 @@ import { createBot } from "../src/bot.js";
 import { settings } from "../src/config.js";
 import { Engine } from "../src/engine.js";
 import { extractPhones, normalizePhone } from "../src/phones.js";
-import { fetchPhones, parseApi, parsePhones } from "../src/sources/olx.js";
+import { BlockedError, SourceError } from "../src/sources/base.js";
+import { fetchPhones, isGone, parseApi, parsePhones } from "../src/sources/olx.js";
 import { MemoryStore } from "../src/store/memory.js";
 import { makeItem } from "../src/types.js";
 import { batchText, canRevealPhone, itemCaption, itemKb } from "../src/ui.js";
@@ -41,9 +42,18 @@ describe("данные OLX", () => {
     expect(canRevealPhone(makeItem({ id: "1", title: "a", url: "https://krisha.kz/a/show/1" }))).toBe(false);
     expect(canRevealPhone(makeItem({ id: "1", title: "a", url: "https://notolx.kz/1" }))).toBe(false);
   });
+  it("снятым считается только прямой ответ OLX", () => {
+    const inactive = '{"error":{"status":400,"title":"Bad Request","detail":"Ad is not active"}}';
+    for (const [s, b] of [[410, "[]"], [404, "[]"], [400, inactive]] as const) expect(isGone(new SourceError("x", s, b))).toBe(true);
+    // пустой 404 от посредника с неверным ключом, другая причина 400, ошибка сервера, таймаут, блокировка
+    for (const [s, b] of [[404, ""], [404, "<html>404</html>"], [400, '{"error":{"detail":"Captcha required"}}'], [500, "[]"], [502, inactive]] as const) expect(isGone(new SourceError("x", s, b))).toBe(false);
+    expect(isGone(new SourceError("сеть недоступна"))).toBe(false);
+    expect(isGone(new BlockedError("403"))).toBe(false);
+  });
   it("ответ limited-phones", async () => {
     expect(parsePhones({ data: { phones: ["870 112 34567", "870 112 34567"] } })).toEqual(["+77011234567"]);
-    expect(parsePhones({ error: "x" })).toEqual([]);
+    expect(parsePhones({ data: { phones: [] } })).toEqual([]);
+    expect(() => parsePhones({ error: "x" })).toThrow();
     await expect(fetchPhones("1/../x")).rejects.toThrow();
   });
 });
@@ -80,8 +90,42 @@ describe("бот", () => {
     expect(JSON.stringify(edit.reply_markup)).not.toContain("ph:1");
     expect((await store.getSent(1, 1))!.data.extra.phones).toEqual(["+77011234567"]);
     calls.length = 0;
+    answer = () => new Response(JSON.stringify({ data: { status: "active" } }));
     await press("op:1", (m) => m === "sendMessage");
-    expect(hits.length).toBe(1);
+    expect(hits.slice(1)).toEqual(["https://www.olx.kz/api/v1/offers/404/"]); // телефон уже знаем, проверяем только само объявление
+    expect(calls.find((c) => c.method === "sendMessage")!.payload.text).toContain("📞 +77011234567");
+  });
+  const inactive = () => new Response('{"error":{"status":400,"title":"Bad Request","detail":"Ad is not active"}}', { status: 400 });
+  it("снятое объявление: «уже снято» при открытии, без ссылки и кнопки телефона; вернулось — пометка пропадает", async () => {
+    answer = inactive;
+    await press("op:1", (m) => m === "sendMessage");
+    const p = calls.find((c) => c.method === "sendMessage")!.payload;
+    expect(p.text).toContain("Уже снято");
+    expect(JSON.stringify(p.reply_markup)).not.toMatch(/ph:1|olx\.kz/);
+    const data = (await store.getSent(1, 1))!.data;
+    expect(batchText({ userId: 1, subId: 1, title: "t", source: "olx", ids: [1], total: 1, first: false }, [data], 0)).toContain("🚫 уже снято");
+    calls.length = 0;
+    answer = () => new Response(JSON.stringify({ data: { status: "active" } }));
+    await press("op:1", (m) => m === "sendMessage");
+    expect(calls.find((c) => c.method === "sendMessage")!.payload.text).not.toContain("Уже снято");
+  });
+  it("кнопка телефона у снятого и у объявления без номера", async () => {
+    answer = inactive;
+    await press("ph:1", (m) => m === "editMessageText");
+    expect(calls.find((c) => c.method === "editMessageText")!.payload.text).toContain("Уже снято");
+    await store.addSent(1, 1, "olx", makeItem({ id: "405", title: "Стол", url: "https://www.olx.kz/d/obyavlenie/s-ID5.html" }));
+    calls.length = 0;
+    answer = () => new Response('{"data":{"phones":[]}}');
+    await press("ph:2", (m) => m === "editMessageText");
+    expect(calls.find((c) => c.method === "editMessageText")!.payload.text).toContain("только через чат OLX");
+  });
+  it("посредник, блокировка и сбой не превращаются в «уже снято»", async () => {
+    for (const r of [() => new Response("", { status: 404 }), () => new Response("{}", { status: 403 }), () => new Response("oops", { status: 400 }), () => { throw new Error("timeout"); }]) {
+      answer = r; calls.length = 0;
+      await press("op:1", (m) => m === "sendMessage");
+      expect(calls.find((c) => c.method === "sendMessage")!.payload.text).not.toContain("Уже снято");
+    }
+    expect((await store.getSent(1, 1))!.data.extra.gone).toBeUndefined();
   });
   it("открытие из списка сразу с номером", async () => {
     await press("op:1", (m) => m === "sendMessage");

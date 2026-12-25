@@ -115,9 +115,42 @@ export function parsePage(page: string): Item[] {
   return items;
 }
 
-/** Разбор ответа limited-phones: {"data":{"phones":["870 123 45678"]}}. */
+/** Объявления на OLX больше нет: продавец снял его, вышел срок или его убрала модерация. */
+export class GoneError extends SourceError {
+  constructor() { super("объявление уже снято с OLX"); this.name = "GoneError"; }
+}
+
+/**
+ * Точно ли OLX говорит, что объявления нет. Проверено на живых ответах 25.12.2026:
+ * карточка снятого объявления отвечает 410 или 404 с телом «[]», запрос телефона отвечает 400 «Ad is not active».
+ * Любой другой отказ (403, лимит, таймаут, пустой 404 от посредника, 400 с другой причиной) снятием не считаем.
+ */
+export function isGone(ex: unknown): boolean {
+  if (!(ex instanceof SourceError) || ex.body === undefined) return false;
+  const body = ex.body.trim();
+  if (ex.status === 404 || ex.status === 410) return body === "[]";
+  return ex.status === 400 && /"detail"\s*:\s*"Ad is not active"/i.test(body);
+}
+
+async function offerJson(id: string, path: string, timeoutMs: number): Promise<any> {
+  if (!/^\d+$/.test(id)) throw new SourceError("OLX: неверный номер объявления");
+  try {
+    return await http.getJson(`${API}${id}/${path}`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (ex) {
+    throw isGone(ex) ? new GoneError() : ex;
+  }
+}
+
+/** Живо ли объявление. Снятое даёт GoneError, непонятный ответ даёт SourceError. */
+export async function checkOffer(id: string, timeoutMs = 8_000): Promise<void> {
+  const status = (await offerJson(id, "", timeoutMs))?.data?.status;
+  if (status !== "active") throw new SourceError(`OLX: непонятный статус объявления (${String(status).slice(0, 40)})`);
+}
+
+/** Разбор ответа limited-phones: {"data":{"phones":["870 123 45678"]}}. Пустой список: продавец номер не указал. */
 export function parsePhones(data: any): string[] {
-  const raw: unknown[] = Array.isArray(data?.data?.phones) ? data.data.phones : [];
+  if (!Array.isArray(data?.data?.phones)) throw new SourceError("OLX: непонятный ответ на запрос телефона");
+  const raw: unknown[] = data.data.phones;
   const out = raw.map((p) => normalizePhone(String(p)) ?? String(p).replace(/[^\d+ ()-]/g, "").trim().slice(0, 20));
   return [...new Set(out.filter((p) => /\d{5}/.test(p.replace(/\D/g, ""))))].slice(0, 3);
 }
@@ -129,8 +162,7 @@ export function parsePhones(data: any): string[] {
  * Отказ OLX (лимит, проверка, 4xx) не обходим и не повторяем: ошибка уходит вызывающему.
  */
 export async function fetchPhones(id: string, timeoutMs = 20_000): Promise<string[]> {
-  if (!/^\d+$/.test(id)) throw new SourceError("OLX: неверный номер объявления");
-  return parsePhones(await http.getJson(`${API}${id}/limited-phones/`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) }));
+  return parsePhones(await offerJson(id, "limited-phones/", timeoutMs));
 }
 
 export function checkUrl(url: string): string {

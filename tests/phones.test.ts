@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBot } from "../src/bot.js";
 import { settings } from "../src/config.js";
 import { Engine } from "../src/engine.js";
+import { SOURCES, defaults } from "../src/sources/index.js";
 import { extractPhones, normalizePhone } from "../src/phones.js";
 import { BlockedError, SourceError } from "../src/sources/base.js";
 import { fetchPhones, isGone, parseApi, parsePhones } from "../src/sources/olx.js";
@@ -60,7 +61,7 @@ describe("данные OLX", () => {
 
 describe("бот", () => {
   const delay = settings.hostDelaySec;
-  let calls: { method: string; payload: any }[], store: MemoryStore, bot: ReturnType<typeof createBot>, hits: string[], answer: () => Response;
+  let calls: { method: string; payload: any }[], store: MemoryStore, bot: ReturnType<typeof createBot>, hits: string[], answer: () => Response, engine: Engine;
   beforeEach(async () => {
     settings.hostDelaySec = 0;
     settings.allowedUserIds.add(1);
@@ -68,7 +69,7 @@ describe("бот", () => {
     answer = () => new Response(JSON.stringify({ data: { phones: ["870 112 34567"] } }));
     vi.stubGlobal("fetch", async (u: string) => { hits.push(String(u)); return answer(); });
     store = new MemoryStore();
-    const engine = new Engine(null as any, store);
+    engine = new Engine(null as any, store);
     bot = createBot("1:x", store, engine, { id: 9, is_bot: true, first_name: "b", username: "b" } as any);
     engine.api = bot.api as any;
     bot.api.config.use((async (_p: any, method: string, payload: any) => { calls.push({ method, payload }); return { ok: true, result: true }; }) as any);
@@ -118,6 +119,43 @@ describe("бот", () => {
     answer = () => new Response('{"data":{"phones":[]}}');
     await press("ph:2", (m) => m === "editMessageText");
     expect(calls.find((c) => c.method === "editMessageText")!.payload.text).toContain("только через чат OLX");
+  });
+  describe("новая находка", () => {
+    const orig = SOURCES.olx.fetch;
+    afterEach(() => { SOURCES.olx.fetch = orig; });
+    const offer = (id: string) => makeItem({ id, title: "Стул", url: `https://www.olx.kz/d/obyavlenie/s-ID${id}.html`, price: 0, extra: { hasPhone: true } });
+    const run = async (...ids: string[]) => {
+      calls.length = 0; hits.length = 0;
+      SOURCES.olx.fetch = async () => ids.map(offer);
+      const sid = await store.addSub(1, "olx", "Стулья", { ...defaults("olx"), ai: false, city: "" }, 10);
+      await engine.runSub((await store.getSub(sid))!);
+      return calls.filter((c) => c.method === "sendMessage").map((c) => c.payload);
+    };
+    it("одиночная приходит сразу с номером, без кнопки", async () => {
+      const [card] = await run("501");
+      expect(card.text).toContain("📞 +77011234567");
+      expect(JSON.stringify(card.reply_markup)).not.toContain('"ph:');
+      expect(hits.length).toBe(1);
+    });
+    it("для списка номера не собираем", async () => {
+      const [list] = await run("501", "502", "503");
+      expect(list.text).toContain("номер в карточке");
+      expect(hits).toEqual([]);
+    });
+    it("OLX отказал: карточка с кнопкой, и час сами не спрашиваем", async () => {
+      answer = () => new Response("{}", { status: 429 });
+      expect(JSON.stringify((await run("501"))[0].reply_markup)).toContain('"ph:');
+      expect(hits.length).toBe(1);
+      expect(JSON.stringify((await run("502"))[0].reply_markup)).toContain('"ph:');
+      expect(hits).toEqual([]);
+    });
+    it("разовый сбой: карточка с кнопкой, следующую находку спрашиваем как обычно", async () => {
+      const ok = answer;
+      answer = () => new Response("oops", { status: 500 });
+      expect(JSON.stringify((await run("501"))[0].reply_markup)).toContain('"ph:');
+      answer = ok;
+      expect((await run("502"))[0].text).toContain("📞 +77011234567");
+    });
   });
   it("посредник, блокировка и сбой не превращаются в «уже снято»", async () => {
     for (const r of [() => new Response("", { status: 404 }), () => new Response("{}", { status: 403 }), () => new Response("oops", { status: 400 }), () => { throw new Error("timeout"); }]) {

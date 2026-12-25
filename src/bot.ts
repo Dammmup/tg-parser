@@ -8,7 +8,7 @@ import type { Engine } from "./engine.js";
 import { INSTANT, WIZARDS, parseInput } from "./presets.js";
 import { checkUrl as kolesaUrl } from "./sources/kolesa.js";
 import { checkUrl as krishaUrl } from "./sources/krisha.js";
-import { GoneError, checkOffer, checkUrl as olxUrl, fetchPhones } from "./sources/olx.js";
+import { checkUrl as olxUrl } from "./sources/olx.js";
 import { BlockedError, SourceError, fmtPrice } from "./sources/base.js";
 import { SOURCES, defaults } from "./sources/index.js";
 import type { Store } from "./store/types.js";
@@ -324,26 +324,9 @@ export function createBot(token: string, store: Store, engine: Engine, botInfo?:
   });
 
   // ---------- телефон продавца ----------
-  /**
-   * Спрашивает у OLX об одном объявлении и запоминает ответ: номер телефона, «только чат» или «уже снято».
-   * Номер ещё не знаем: хватает запроса телефона, он же отвечает, живо ли объявление. Иначе проверяем само объявление.
-   */
+  /** Свежий ответ OLX об объявлении: номер, «только чат» или «уже снято»; запоминаем его в базе. */
   async function refresh(row: SentItem, timeoutMs: number): Promise<void> {
-    const extra = { ...row.data.extra };
-    try {
-      if (ui.canRevealPhone(row.data)) {
-        const phones = await fetchPhones(row.data.id, timeoutMs);
-        if (phones.length) extra.phones = phones;
-        else extra.hasPhone = false;
-      } else await checkOffer(row.data.id, timeoutMs);
-      delete extra.gone; // продавец мог вернуть объявление
-    } catch (ex) {
-      if (!(ex instanceof GoneError)) throw ex;
-      extra.gone = true;
-    }
-    // сам номер в логи не пишем
-    console.log(`olx ${row.data.id}: ${extra.gone ? "снято" : extra.phones ? "живо, номер есть" : extra.hasPhone === false ? "живо, только чат" : "живо"}`);
-    row.data.extra = extra;
+    await engine.refreshItem(row.data, timeoutMs);
     await store.setSentItem(row.id, row.userId, row.data);
   }
 

@@ -4,12 +4,14 @@ import * as ai from "./ai.js";
 import { settings } from "./config.js";
 import { BlockedError, NotConfigured, SourceError, toNum } from "./sources/base.js";
 import { SOURCES } from "./sources/index.js";
+import { GoneError, checkOffer, fetchPhones } from "./sources/olx.js";
 import type { Store } from "./store/types.js";
 import { now, type Batch, type Item, type Params, type Sub, type User } from "./types.js";
-import { PAGE_SIZE, batchKb, batchText, e, itemCaption, itemKb } from "./ui.js";
+import { PAGE_SIZE, batchKb, batchText, canRevealPhone, e, itemCaption, itemKb } from "./ui.js";
 
 export const MAX_BATCH = 50; // больше за один проход не сохраняем: остальное лучше смотреть на сайте
 export const MIN_MARKET_SAMPLES = 6;
+export const PHONE_PAUSE_SEC = 3600; // OLX отказал в номере (лимит или проверка): час сами не спрашиваем
 
 /** Часть Bot API, которая нужна движку (в тестах подставляется заглушка). */
 export interface SendApi {
@@ -141,7 +143,45 @@ export class Engine {
     return h >= 23 || h < 8;
   }
 
+  /**
+   * Спрашивает у OLX об одном объявлении и дополняет его: номер телефона, «только чат» или «уже снято».
+   * Номер ещё не знаем: хватает запроса телефона, он же отвечает, живо ли объявление. Иначе проверяем само объявление.
+   * Отказ и сбой объявление не меняют и уходят вызывающему ошибкой.
+   */
+  async refreshItem(it: Item, timeoutMs: number): Promise<void> {
+    const extra = { ...it.extra };
+    try {
+      if (canRevealPhone(it)) {
+        const phones = await fetchPhones(it.id, timeoutMs);
+        if (phones.length) extra.phones = phones;
+        else extra.hasPhone = false;
+      } else await checkOffer(it.id, timeoutMs);
+      delete extra.gone; // продавец мог вернуть объявление
+    } catch (ex) {
+      if (!(ex instanceof GoneError)) throw ex;
+      extra.gone = true;
+    }
+    // сам номер в логи не пишем
+    console.log(`olx ${it.id}: ${extra.gone ? "снято" : extra.phones ? "живо, номер есть" : extra.hasPhone === false ? "живо, только чат" : "живо"}`);
+    it.extra = extra;
+  }
+
+  /**
+   * Одиночная находка приходит сразу с номером: один запрос на одну отправленную карточку, для списков так не делаем.
+   * Не вышло — в карточке останется кнопка. Если OLX отказал, час не спрашиваем сами, чтобы не долбить его.
+   */
+  private async addPhone(it: Item): Promise<void> {
+    if (!canRevealPhone(it) || Number(await this.store.getMeta("phone_pause")) > now()) return;
+    try {
+      await this.refreshItem(it, 8_000);
+    } catch (ex) {
+      console.warn(`olx ${it.id}: ${(ex as Error).message}`);
+      if (ex instanceof BlockedError) await this.store.setMeta("phone_pause", String(now() + PHONE_PAUSE_SEC));
+    }
+  }
+
   async sendItem(sub: Sub, it: Item): Promise<boolean> {
+    await this.addPhone(it);
     const sentId = await this.store.addSent(sub.id, sub.userId, sub.source, it);
     const silent = this.silent(await this.store.getUser(sub.userId));
     return this.sendCard(sub.userId, sub.source, sub.title, it, sentId, { silent });
